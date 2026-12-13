@@ -121,6 +121,7 @@
 
   /* top card */
   .top-row { display: grid; grid-template-columns: 1.1fr 1fr; gap: 10px; margin-bottom: 10px; }
+  .top-row.single { grid-template-columns: 1fr; }
   .link-btn {
     background: transparent;
     color: var(--blue);
@@ -499,7 +500,7 @@
   <form id="form" autocomplete="off">
     <div class="card">
       <div class="top-row">
-        <div>
+        <div id="trainingBox">
           <label for="training">Trening</label>
           <div class="select-wrap"><select id="training"></select></div>
         </div>
@@ -509,7 +510,7 @@
         </div>
       </div>
       <div id="newNameBox" class="hidden" style="margin-bottom:10px">
-        <label for="newName">Nazwa nowego treningu (nazwa zakładki w arkuszu)</label>
+        <label for="newName" id="newNameLabel">Nazwa nowego treningu (nazwa zakładki w arkuszu)</label>
         <input id="newName" type="text" placeholder="np. FBW">
       </div>
       <p class="hint" id="lastInfo"></p>
@@ -660,6 +661,9 @@
   let wellness = {};
 
   const NEW_VALUE = '__new__';
+  // Off for now: the page does not list the trainings from the sheet and does not prefill the last results.
+  // You only add a new training; a name that already exists in the sheet gets a new date column.
+  const PICK_EXISTING = false;
   const LAST_SELECTED_KEY = 'trainings.lastSelected';
   const EMAILS_KEY = 'trainings.emails';
   const PIN_KEY = 'trainings.pin';
@@ -880,7 +884,7 @@
 
   function renderTrainingSelect(selectedName) {
     trainingSelect.innerHTML = '';
-    trainings.forEach((t) => {
+    if (PICK_EXISTING) trainings.forEach((t) => {
       const option = document.createElement('option');
       option.value = t.name;
       option.textContent = t.name;
@@ -892,7 +896,13 @@
     trainingSelect.appendChild(newOption);
 
     const known = trainings.some((t) => t.name === selectedName);
-    trainingSelect.value = known ? selectedName : (trainings.length ? trainings[0].name : NEW_VALUE);
+    trainingSelect.value = PICK_EXISTING && known ? selectedName : (PICK_EXISTING && trainings.length ? trainings[0].name : NEW_VALUE);
+    if (!PICK_EXISTING) {
+      $('trainingBox').classList.add('hidden');
+      document.querySelector('.top-row').classList.add('single');
+      $('newNameLabel').textContent = 'Nazwa treningu (zakładka w arkuszu)';
+      $('newName').placeholder = 'np. FBW A';
+    }
 
     // Suggestions for exercise names come from every training in the sheet.
     const names = new Set();
@@ -1586,7 +1596,9 @@
         : 'Ten trening nie ma jeszcze żadnych wpisów.';
     } else {
       createExercise();
-      $('lastInfo').textContent = trainings.length || !isConfigured()
+      $('lastInfo').textContent = !PICK_EXISTING
+        ? 'Wpisz nazwę treningu. Nowa nazwa stworzy nową zakładkę, a istniejąca dostanie nową kolumnę z datą.'
+        : trainings.length || !isConfigured()
         ? 'Nowy trening: pierwszy zapis stworzy nową zakładkę.'
         : 'Nie znaleziono żadnych treningów w arkuszu. Jeśli powinny tu być, sprawdź wdrożenie.';
     }
@@ -1963,12 +1975,18 @@
     event.preventDefault();
     if (!isConfigured()) { showStatus('err', 'Formularz nie jest jeszcze połączony z arkuszem (stała SCRIPT_URL w index.html).'); return; }
 
-    const creating = isNewTraining();
-    const training = creating ? $('newName').value.trim() : trainingSelect.value;
+    let creating = isNewTraining();
+    let training = creating ? $('newName').value.trim() : trainingSelect.value;
     if (!training) { showStatus('err', 'Podaj nazwę nowego treningu.', $('newName')); return; }
-    if (creating && trainings.some((t) => t.name.toLowerCase() === training.toLowerCase())) {
-      showStatus('err', 'Trening o tej nazwie już istnieje — wybierz go z listy.', $('newName'));
-      return;
+    const existing = creating ? trainings.find((t) => t.name.toLowerCase() === training.toLowerCase()) : null;
+    if (existing) {
+      if (!PICK_EXISTING) {
+        creating = false; // the tab is there already: only a new date column is added
+        training = existing.name;
+      } else {
+        showStatus('err', 'Trening o tej nazwie już istnieje — wybierz go z listy.', $('newName'));
+        return;
+      }
     }
     if (!$('date').value) { showStatus('err', 'Wybierz datę.', $('date')); return; }
     for (const card of exercisesEl.querySelectorAll('.exercise')) {
