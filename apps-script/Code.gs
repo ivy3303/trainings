@@ -26,7 +26,9 @@
  *
  * A successful save answers { ok, sheet, media, summary (HTML of the session summary), emailed?, emailError? }.
  *
- * GET  ?action=list  -> { ok, version, trainings: [{ name, lastDate, exercises }] }
+ * Everything needs the password: the script property PIN (Project settings -> Script properties), sent as "pin".
+ * A wrong or missing password answers { ok: false, error, locked: true }; GET shows only that the script runs.
+ * POST { action: "list", pin } -> { ok, version, trainings: [{ name, lastDate, exercises }] }
  *                       exercises = every exercise of the training with its most recent results:
  *                       [{ name, code, group, mode, note, date, inLast, sets: [{ reps, seconds, weight }] }]
  *                       inLast = it was done in the training's last session.
@@ -46,13 +48,11 @@
  *   { action: "uploadStart", name, mime, size, pin }            -> { ok, uploadId }
  *   { action: "uploadChunk", uploadId, offset, data (base64), pin } -> { ok, done, id?, url? }
  *
- * Mail and Drive are only available when the script property PIN is set
- * (Project settings -> Script properties); the page sends it with every such request.
  * Run authorize() once from the editor to grant the Drive and Mail permissions.
  */
 
 // Bumped when the response format or sheet layout changes; index.html checks it to detect an outdated deployment.
-var VERSION = 13;
+var VERSION = 14;
 var LEFT_HEADER = ['Blok', 'Ćwiczenie', 'Seria'];
 var HEADER_ROWS = 3;
 var WELLNESS_ROW = 2;
@@ -97,10 +97,7 @@ var COLOR_SAME = '#cddffa';
 
 function doGet(e) {
   try {
-    var action = e && e.parameter && e.parameter.action;
-    if (action === 'list') {
-      return json_({ ok: true, version: VERSION, trainings: listTrainings_() });
-    }
+    // No data over GET: everything needs the password and goes through POST.
     return json_({ ok: true, version: VERSION, message: 'Trainings endpoint is running.' });
   } catch (error) {
     return json_({ ok: false, error: message_(error) });
@@ -110,15 +107,20 @@ function doGet(e) {
 function doPost(e) {
   try {
     var data = JSON.parse(e.postData.contents);
+    if (data && data.action === 'list') {
+      requirePin_(data);
+      return json_({ ok: true, version: VERSION, trainings: listTrainings_() });
+    }
     if (data && data.action === 'uploadStart') return json_(uploadStart_(data));
     if (data && data.action === 'uploadChunk') return json_(uploadChunk_(data));
     return json_(saveSession_(data));
   } catch (error) {
-    return json_({ ok: false, error: message_(error) });
+    return json_({ ok: false, error: message_(error), locked: !!(error && error.locked) });
   }
 }
 
 function saveSession_(data) {
+  requirePin_(data);
   var lock = LockService.getScriptLock();
   lock.waitLock(10000);
   try {
@@ -126,7 +128,6 @@ function saveSession_(data) {
     data.exercises = sortExercises_(data.exercises); // the sheet and the summary follow the alphabet of the codes
     var emails = data.emails || [];
     var media = data.media || [];
-    if (emails.length || media.length) requirePin_(data);
 
     var spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
     var timeZone = spreadsheet.getSpreadsheetTimeZone();
@@ -671,12 +672,22 @@ function formatLeft_(sheet, timeZone) {
 
 // ---------- photos and videos ----------
 
+/** An error the page answers with the password window. */
+function locked_(text) {
+  var error = new Error(text);
+  error.locked = true;
+  return error;
+}
+
 function requirePin_(data) {
   var pin = PropertiesService.getScriptProperties().getProperty('PIN');
   if (!pin) {
-    throw new Error('Maile i pliki są wyłączone: dodaj w skrypcie właściwość PIN (Ustawienia projektu → Właściwości skryptu).');
+    throw locked_('Aplikacja jest zablokowana: dodaj w skrypcie właściwość PIN z hasłem (Ustawienia projektu → Właściwości skryptu).');
   }
-  if (String(data.pin || '') !== pin) throw new Error('Zły kod dostępu.');
+  if (String(data.pin || '') !== pin) {
+    Utilities.sleep(1000); // slows down guessing
+    throw locked_('Złe hasło.');
+  }
 }
 
 function mediaFolder_() {

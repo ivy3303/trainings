@@ -400,6 +400,15 @@
   .loading-veil { position:fixed; inset:0; z-index:130; display:flex; align-items:center; justify-content:center; padding:24px;
     background:rgba(8,11,26,.82); -webkit-backdrop-filter:blur(8px); backdrop-filter:blur(8px); transition:opacity .3s; }
   .loading-veil.hidden { display:none; }
+  .lock-view { position:fixed; inset:0; z-index:140; display:flex; align-items:center; justify-content:center; padding:24px;
+    background:rgba(8,11,26,.94); -webkit-backdrop-filter:blur(10px); backdrop-filter:blur(10px); }
+  .lock-view.hidden { display:none; }
+  .lock-card { width:100%; max-width:340px; display:flex; flex-direction:column; gap:12px; text-align:center; }
+  .lock-card h2 { margin:0; font-size:1.5rem; color:#eef1ff; }
+  .lock-card .hint { margin:0 0 4px; }
+  .lock-card input { text-align:center; font-size:1.1rem; }
+  .lock-error { margin:0; min-height:1.3em; color:#ff9aa2; font-size:.95rem; }
+  .lock-link { display:block; margin:18px auto 0; background:none; border:0; box-shadow:none; color:#9aa6d6; font-size:.9rem; text-decoration:underline; padding:8px; }
   .loading-veil.leaving { opacity:0; pointer-events:none; }
   .loading-card { display:flex; flex-direction:column; align-items:center; gap:22px; text-align:center; }
   .loading-ring { width:84px; height:84px; box-sizing:border-box; border-radius:50%; border:8px solid rgba(255,255,255,.16); border-top-color:#6fe3ff; border-right-color:#8f7bff;
@@ -553,11 +562,6 @@
         <input id="emails" type="text" inputmode="email" autocapitalize="off" placeholder="adres@example.com, drugi@example.com">
         <p class="hint">Wiele adresów oddziel przecinkami. Adresy zostają zapamiętane na tym urządzeniu.</p>
       </div>
-      <div id="pinBox" class="hidden">
-        <label for="pin">Kod dostępu do wysyłki</label>
-        <input id="pin" type="password" autocomplete="off" placeholder="PIN">
-        <p class="hint">Zapamiętuję go na tym urządzeniu.</p>
-      </div>
     </div>
 
     <div class="bar">
@@ -566,6 +570,7 @@
       </div>
     </div>
   </form>
+  <button type="button" class="lock-link" id="lockNow">Zablokuj aplikację</button>
 </main>
 
 <div id="loading" class="loading-veil" role="status" aria-live="polite">
@@ -573,6 +578,16 @@
     <div class="loading-ring" aria-hidden="true"></div>
     <p id="loadingText">Wczytuję treningi…</p>
   </div>
+</div>
+
+<div id="lock" class="lock-view hidden" role="dialog" aria-modal="true" aria-labelledby="lockTitle">
+  <form id="lockForm" class="lock-card" autocomplete="off">
+    <h2 id="lockTitle">Trening</h2>
+    <p class="hint">Wpisz hasło, aby otworzyć aplikację.</p>
+    <input id="lockInput" type="password" autocomplete="current-password" placeholder="Hasło" aria-label="Hasło">
+    <p class="lock-error" id="lockError" role="alert"></p>
+    <button type="submit" class="primary" id="lockBtn">Odblokuj</button>
+  </form>
 </div>
 
 <div id="nameDialog" class="name-dialog hidden" role="dialog" aria-modal="true" aria-labelledby="nameDialogTitle">
@@ -609,7 +624,7 @@
   const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbx10vXJ1YhC_JBdEa6_6YujkQnQs4NI73sdJOsoXZ8-Ccu92L7n6gzIubjqxbBd0rVw/exec';
 
   // Must match VERSION in apps-script/Code.gs.
-  const EXPECTED_SCRIPT_VERSION = 13;
+  const EXPECTED_SCRIPT_VERSION = 14;
 
   // Training blocks as numbered in the plan (A0, B1, C2a …) and their pastel colours.
   const GROUPS = ['A', 'B', 'C', 'D', 'E'];
@@ -661,9 +676,9 @@
   let wellness = {};
 
   const NEW_VALUE = '__new__';
-  // Off for now: the page does not list the trainings from the sheet and does not prefill the last results.
-  // You only add a new training; a name that already exists in the sheet gets a new date column.
-  const PICK_EXISTING = false;
+  // false = the page does not list the trainings from the sheet and does not prefill the last results:
+  // you only add a new training, and a name that already exists in the sheet gets a new date column.
+  const PICK_EXISTING = true;
   const LAST_SELECTED_KEY = 'trainings.lastSelected';
   const EMAILS_KEY = 'trainings.emails';
   const PIN_KEY = 'trainings.pin';
@@ -772,7 +787,6 @@
   // The script names the exercise in its messages ('… w ćwiczeniu "Martwy ciąg".').
   function fieldForServerError(message) {
     const text = String(message || '');
-    if (/kod dostępu|Maile i pliki/i.test(text)) return $('pin');
     if (/e-mail/i.test(text)) return $('emails');
     if (/Nieprawidłowa data/i.test(text)) return $('date');
     if (/nazwy treningu|nazwa treningu|Zakładka|Nie znaleziono treningu/i.test(text)) return isNewTraining() ? $('newName') : trainingSelect;
@@ -849,16 +863,38 @@
     if (!isConfigured()) { trainings = []; return; }
     let result;
     try {
-      const response = await fetch(SCRIPT_URL + '?action=list');
+      const response = await fetch(SCRIPT_URL, { method: 'POST', body: JSON.stringify({ action: 'list', pin: appPin }) });
       result = await response.json();
     } catch (error) {
       throw new Error('brak poprawnej odpowiedzi serwera. Sprawdź, czy wdrożenie ma dostęp „Każdy” i czy zatwierdzono uprawnienia.');
     }
-    if (!result.ok) throw new Error(result.error || 'nieznany błąd serwera.');
+    if (!result.ok) {
+      const failure = new Error(result.error || 'nieznany błąd serwera.');
+      failure.locked = !!result.locked;
+      throw failure;
+    }
     if (result.version !== EXPECTED_SCRIPT_VERSION || !Array.isArray(result.trainings)) {
       throw new Error('zapis na serwerze jest w starej wersji, dlatego serie nie mogą się wczytać. Wklej najnowszy kod i wdróż go jako nową wersję (Wdróż → Zarządzaj wdrożeniami → Edytuj → Nowa wersja).');
     }
     trainings = result.trainings;
+  }
+
+  // Asks for the password until the server accepts it (the sheet is not read before that).
+  async function loadWithPin() {
+    if (!isConfigured()) { await loadTrainings(); return; }
+    let message = '';
+    for (;;) {
+      if (!appPin) appPin = await askPin(message);
+      try {
+        await loadTrainings();
+        rememberPin();
+        return;
+      } catch (error) {
+        if (!error.locked) throw error;
+        message = error.message;
+        forgetPin();
+      }
+    }
   }
 
   // The same big circle as at start-up covers the page while a training is saved, so nothing can be tapped meanwhile.
@@ -1698,7 +1734,48 @@
   let media = []; // [{ key, file, status: 'queued' | 'uploading' | 'done' | 'error', progress, id, error, exercise (name or '' = whole training) }]
   let pumping = false;
 
-  const pinValue = () => $('pin').value.trim();
+  // The password of the whole app (the script property PIN): asked once per device, sent with every request.
+  let appPin = '';
+  const pinValue = () => appPin;
+  let lockResolve = null;
+
+  function askPin(message) {
+    return new Promise((resolve) => {
+      lockResolve = resolve;
+      $('lockError').textContent = message || '';
+      $('lockInput').value = '';
+      $('lock').classList.remove('hidden');
+      setTimeout(() => $('lockInput').focus(), 60);
+    });
+  }
+  $('lockForm').addEventListener('submit', (event) => {
+    event.preventDefault();
+    const value = $('lockInput').value.trim();
+    if (!value) { $('lockError').textContent = 'Wpisz hasło.'; return; }
+    $('lock').classList.add('hidden');
+    $('lockInput').value = '';
+    const done = lockResolve; lockResolve = null;
+    if (done) done(value);
+  });
+  function forgetPin() {
+    appPin = '';
+    try { localStorage.removeItem(PIN_KEY); } catch (e) {}
+  }
+  function rememberPin() {
+    try { localStorage.setItem(PIN_KEY, appPin); } catch (e) {}
+  }
+  // The server refused the password (changed or wrong): ask again, the form stays as it is.
+  async function relock(message) {
+    forgetPin();
+    appPin = await askPin(message);
+    rememberPin();
+    showStatus('warn', 'Odblokowano. Spróbuj jeszcze raz.');
+  }
+  $('lockNow').addEventListener('click', () => {
+    writeDraft();
+    forgetPin();
+    location.reload();
+  });
 
   function parseEmails() {
     return $('emails').value.split(/[,;\s]+/).map((e) => e.trim()).filter(Boolean);
@@ -1709,13 +1786,16 @@
 
   function updatePinBox() {
     $('mailBox').classList.toggle('hidden', !wantsMail());
-    $('pinBox').classList.toggle('hidden', !wantsMail() && !media.length);
   }
 
   async function postJson(body) {
     const response = await fetch(SCRIPT_URL, { method: 'POST', body: JSON.stringify(body) });
     const result = await response.json();
-    if (!result.ok) throw new Error(result.error || 'Nieznany błąd serwera.');
+    if (!result.ok) {
+      const failure = new Error(result.error || 'Nieznany błąd serwera.');
+      failure.locked = !!result.locked;
+      throw failure;
+    }
     return result;
   }
 
@@ -1941,10 +2021,8 @@
     updatePinBox();
     if (wantsMail() && !$('emails').value.trim()) $('emails').focus();
   });
-  ['emails', 'pin'].forEach((id) => {
-    $(id).addEventListener('change', () => {
-      try { localStorage.setItem(id === 'pin' ? PIN_KEY : EMAILS_KEY, $(id).value.trim()); } catch (e) {}
-    });
+  $('emails').addEventListener('change', () => {
+    try { localStorage.setItem(EMAILS_KEY, $('emails').value.trim()); } catch (e) {}
   });
 
   // ---------- saving ----------
@@ -2020,7 +2098,6 @@
     const badEmail = emails.find((e) => !/^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(e));
     if (badEmail) { showStatus('err', 'Nieprawidłowy adres e-mail: ' + badEmail, $('emails')); return; }
     if (emails.length > 5) { showStatus('err', 'Maksymalnie 5 adresów e-mail.', $('emails')); return; }
-    if ((emails.length || media.length) && !pinValue()) { showStatus('err', 'Podaj kod dostępu do wysyłki (pole na dole formularza).', $('pin')); return; }
 
     let saved = false;
     submitBtn.disabled = true;
@@ -2043,11 +2120,15 @@
           wellness: wellnessPayload(),
           emails,
           media: media.map((m) => ({ id: m.id, exercise: m.exercise })),
-          pin: emails.length || media.length ? pinValue() : ''
+          pin: pinValue()
         })
       });
       const result = await response.json();
-      if (!result.ok) throw new Error(result.error || 'Nieznany błąd serwera.');
+      if (!result.ok) {
+        const failure = new Error(result.error || 'Nieznany błąd serwera.');
+        failure.locked = !!result.locked;
+        throw failure;
+      }
       media = [];
       renderMedia();
       wellness = {};
@@ -2073,7 +2154,12 @@
       hideVeil();
       showDone(result);
     } catch (error) {
-      showStatus('err', 'Nie udało się zapisać: ' + error.message + ' Dane zostały na stronie, spróbuj ponownie.', fieldForServerError(error.message));
+      if (error.locked) {
+        hideVeil();
+        await relock(error.message);
+      } else {
+        showStatus('err', 'Nie udało się zapisać: ' + error.message + ' Dane zostały na stronie, spróbuj ponownie.', fieldForServerError(error.message));
+      }
     } finally {
       clearTimeout(slowSave);
       hideVeil();
@@ -2478,7 +2564,8 @@
       // the sheet can take a few seconds to wake up the first time
       const slow = setTimeout(() => { $('loadingText').textContent = 'Jeszcze chwila — arkusz się budzi…'; }, 5000);
       try {
-        await loadTrainings();
+        try { appPin = localStorage.getItem(PIN_KEY) || ''; } catch (e) { appPin = ''; }
+        await loadWithPin();
       } finally {
         clearTimeout(slow);
       }
@@ -2500,7 +2587,6 @@
     draftReady = true;
     try {
       $('emails').value = localStorage.getItem(EMAILS_KEY) || '';
-      $('pin').value = localStorage.getItem(PIN_KEY) || '';
     } catch (e) {}
     updatePinBox();
   }
